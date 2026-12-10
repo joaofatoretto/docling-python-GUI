@@ -1,20 +1,25 @@
-# DocuMark Transformer
+<p align="center">
+  <img src="banner.png" width="100%" alt="DocuMark: documents and web pages, converted to clean Markdown">
+</p>
 
-**(Formerly Docling Python GUI)**
+<p align="center">
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-5CF2B0?style=flat-square&labelColor=141A2C" alt="Python 3.10+"></a>
+  <a href="https://doc.qt.io/qtforpython/"><img src="https://img.shields.io/badge/GUI-PySide6-3DD6E0?style=flat-square&labelColor=141A2C" alt="GUI: PySide6"></a>
+  <a href="https://github.com/docling-project/docling"><img src="https://img.shields.io/badge/converter-Docling-9D7BFF?style=flat-square&labelColor=141A2C" alt="Converter: Docling"></a>
+</p>
 
-[![Python Version](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![GUI Framework](https://img.shields.io/badge/GUI-PySide6-brightgreen.svg)](https://doc.qt.io/qtforpython/)
-[![Converter](https://img.shields.io/badge/Converter-docling-orange)](https://github.com/docling-project/docling)
+<p align="center">
+  A desktop app that turns documents (PDF, Word, PowerPoint, HTML) and web pages into clean Markdown,<br>
+  built with Python and PySide6 on top of <a href="https://github.com/docling-project/docling">Docling</a>.<br>
+  Drop a file or paste a link, read the Markdown, copy it or save it.
+</p>
 
-A desktop app that turns documents (PDF, Word, PowerPoint, HTML) and web pages into clean Markdown, built with Python and PySide6 on top of [Docling](https://github.com/docling-project/docling). Drop a file or paste a link, read the Markdown, copy it or save it.
+<p align="center"><sub>Formerly Docling Python GUI</sub></p>
 
----
-
-## 📸 Screenshots
-
-![The start screen: an aurora glows along the top of a dark window, above "Drop a document", a "Choose a file" button and a field to paste a link](screenshot_start.png)
-
-![A converted report shown as Markdown, with the file name, word count and actions in the top bar](screenshot_result.png)
+<p align="center">
+  <img src="screenshot_start.png" width="49%" alt="The start screen: an aurora glows along the top of a dark window, above &quot;Drop a document&quot;, a &quot;Choose a file&quot; button and a field to paste a link">
+  <img src="screenshot_result.png" width="49%" alt="A converted report shown as Markdown, with the file name, word count and actions in the top bar">
+</p>
 
 ---
 

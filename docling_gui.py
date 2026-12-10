@@ -213,6 +213,362 @@ def attach_file_images(markdown: str, doc) -> tuple:
     return markdown, files
 
 
+# --------------------------------------------------------------
+# Links Docling drops
+# --------------------------------------------------------------
+# Docling keeps a PDF link only when it covers most of a whole paragraph, and drops
+# links in plain table cells of Word, PowerPoint and Excel files. These functions
+# read the links from the file itself, find each one's text in Docling's document
+# and wrap it in tags (letters and digits, which Docling exports as they are);
+# LinkMarks.apply then turns each tagged text into [text](address).
+class LinkMarks:
+    def __init__(self):
+        self.urls = []
+
+    def wrap(self, text: str, spans: list) -> str:
+        """Tag the (start, end, address) spans of text; spans must not overlap."""
+        for start, end, url in sorted(spans, reverse=True):
+            n = len(self.urls)
+            self.urls.append(url)
+            words = text[start:end]
+            # An address shown as the link's text, broken over two lines in a PDF,
+            # comes back with a space at the break ("example.com/pa ge").
+            compact = re.sub(r"\s+", "", words)
+            if compact != words and compact.lower() in url.lower():
+                words = compact
+            text = f"{text[:start]}DOCUMARKLINK{n}A{words}DOCUMARKLINK{n}Z{text[end:]}"
+        return text
+
+    def apply(self, markdown: str) -> str:
+        for n, url in enumerate(self.urls):
+            address = url.strip().replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+            markdown = markdown.replace(f"DOCUMARKLINK{n}A", "[", 1).replace(f"DOCUMARKLINK{n}Z", f"]({address})", 1)
+        return re.sub(r"DOCUMARKLINK\d+[AZ]", "", markdown)   # a tag whose partner was lost
+
+
+_QUOTES = str.maketrans("‘’‚‛“”„′″", "''''\"\"\"'\"")
+
+
+def _comparable(text: str) -> tuple:
+    """Text as compared when looking for a link's words: case, spaces and hyphens
+    ignored (Docling joins lines and words split at a line end), ligatures and curly
+    quotes made plain. Returns (text, position of each character in the original)."""
+    import unicodedata
+    chars, where = [], []
+    for i, ch in enumerate(text):
+        for c in unicodedata.normalize("NFKC", ch).translate(_QUOTES).lower():
+            if not c.isspace() and c not in "-­‐‑":
+                chars.append(c)
+                where.append(i)
+    return "".join(chars), where
+
+
+def _find_words(text: str, words: str, after: int = 0):
+    """(start, end) of words in text, at or after position after, or None."""
+    hay, where = _comparable(text)
+    needle = _comparable(words)[0]
+    if not needle:
+        return None
+    pos = hay.find(needle, next((k for k, i in enumerate(where) if i >= after), len(hay)))
+    if pos < 0:
+        return None
+    return where[pos], where[pos + len(needle) - 1] + 1
+
+
+def _link_spans(text: str, links: list, taken: list) -> list:
+    """Spans of text for links [(words, address)], in order, skipping overlaps with taken."""
+    spans, after = [], 0
+    for words, url in links:
+        found = _find_words(text, words, after) or _find_words(text, words)
+        if found and not any(s < found[1] and found[0] < e for s, e, _ in taken + spans):
+            spans.append((*found, url))
+            after = found[1]
+    return spans
+
+
+def _plain_cells(doc):
+    """(table, cell) for every table cell whose text Docling exports as is. A rich
+    cell exports its own items, which keep their links."""
+    from docling_core.types.doc import RichTableCell, TableItem
+    for item, _level in doc.iterate_items():
+        if isinstance(item, TableItem):
+            for cell in item.data.table_cells:
+                if not isinstance(cell, RichTableCell) and cell.text.strip():
+                    yield item, cell
+
+
+def _pdf_links(source) -> list:
+    """Web links of a PDF, in reading order per page: (page number, words, address,
+    box (left, bottom, right, top) in PDF points from the page's lower left corner).
+    The words are the characters inside the link's area, so a link split over two
+    lines comes back once."""
+    import ctypes
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+    pdf = pdfium.PdfDocument(source)
+    found = []
+    try:
+        for index in range(len(pdf)):
+            page = pdf[index]
+            areas = []
+            for a in range(raw.FPDFPage_GetAnnotCount(page)):
+                annot = raw.FPDFPage_GetAnnot(page, a)
+                try:
+                    if raw.FPDFAnnot_GetSubtype(annot) != raw.FPDF_ANNOT_LINK:
+                        continue
+                    link = raw.FPDFAnnot_GetLink(annot)
+                    action = raw.FPDFLink_GetAction(link) if link else None
+                    if not action or raw.FPDFAction_GetType(action) != raw.PDFACTION_URI:
+                        continue   # a jump inside the PDF: no address to keep
+                    size = raw.FPDFAction_GetURIPath(pdf, action, None, 0)
+                    buffer = ctypes.create_string_buffer(size)
+                    raw.FPDFAction_GetURIPath(pdf, action, buffer, size)
+                    url = buffer.value.decode("utf-8", "replace").strip()
+                    if not url:
+                        continue
+                    # A link over several lines may list one quadrilateral per line;
+                    # its rectangle would also cover the text beside it.
+                    boxes = []
+                    for q in range(raw.FPDFAnnot_CountAttachmentPoints(annot)):
+                        quad = raw.FS_QUADPOINTSF()
+                        if raw.FPDFAnnot_GetAttachmentPoints(annot, q, quad):
+                            xs, ys = (quad.x1, quad.x2, quad.x3, quad.x4), (quad.y1, quad.y2, quad.y3, quad.y4)
+                            boxes.append((min(xs), min(ys), max(xs), max(ys)))
+                    if not boxes:
+                        rect = raw.FS_RECTF()
+                        raw.FPDFAnnot_GetRect(annot, rect)
+                        boxes.append((min(rect.left, rect.right), min(rect.bottom, rect.top),
+                                      max(rect.left, rect.right), max(rect.bottom, rect.top)))
+                    areas.append((url, boxes))
+                finally:
+                    raw.FPDFPage_CloseAnnot(annot)
+            if not areas:
+                continue
+            text = page.get_textpage()
+            chars = [text.get_charbox(i) for i in range(text.count_chars())]
+            links = []
+            for url, boxes in areas:
+                inside = [i for i, (l, b, r, t) in enumerate(chars)
+                          if r > l and any(x0 <= (l + r) / 2 <= x1 and y0 <= (b + t) / 2 <= y1
+                                           for x0, y0, x1, y1 in boxes)]
+                if inside:
+                    links.append([inside[0], inside[-1], url])
+            links.sort()
+            merged = []
+            for first, last, url in links:
+                # One address over two areas (a link broken across lines): one link.
+                if merged and merged[-1][2] == url and \
+                        not text.get_text_range(merged[-1][1] + 1, max(first - merged[-1][1] - 1, 0)).strip():
+                    merged[-1][1] = max(last, merged[-1][1])
+                else:
+                    merged.append([first, last, url])
+            left, bottom = page.get_cropbox()[:2]
+            for first, last, url in merged:
+                words = text.get_text_range(first, last - first + 1)
+                used = [chars[i] for i in range(first, last + 1) if chars[i][2] > chars[i][0]]
+                box = (min(c[0] for c in used) - left, min(c[1] for c in used) - bottom,
+                       max(c[2] for c in used) - left, max(c[3] for c in used) - bottom)
+                found.append((index + 1, words, url, box))
+    finally:
+        pdf.close()
+    return found
+
+
+def restore_pdf_links(doc, source, marks: LinkMarks) -> None:
+    """Put the PDF's web links back on the words they cover: each link goes to the
+    paragraph, heading, list item or table cell on its page that overlaps it most
+    and contains its words."""
+    from docling_core.types.doc import CodeItem, CoordOrigin, FormulaItem, TextItem
+    links = _pdf_links(source)
+    if not links:
+        return
+    heights = {no: page.size.height for no, page in doc.pages.items()}
+
+    def lower_left(bbox, page_no):
+        if bbox.coord_origin == CoordOrigin.TOPLEFT:
+            bbox = bbox.to_bottom_left_origin(heights.get(page_no, 0))
+        return bbox.l, bbox.b, bbox.r, bbox.t
+
+    places = []   # [page number, box, item, table cell or None]
+    for item, _level in doc.iterate_items():
+        if isinstance(item, TextItem) and not isinstance(item, (CodeItem, FormulaItem)) and item.text:
+            places += [[p.page_no, lower_left(p.bbox, p.page_no), item, None] for p in item.prov]
+    for table, cell in _plain_cells(doc):
+        if cell.bbox is not None and table.prov:
+            no = table.prov[0].page_no
+            places.append([no, lower_left(cell.bbox, no), table, cell])
+
+    def overlap(a, b):
+        w = min(a[2], b[2]) - max(a[0], b[0])
+        h = min(a[3], b[3]) - max(a[1], b[1])
+        return max(w, 0) * max(h, 0) / max((a[2] - a[0]) * (a[3] - a[1]), 1e-6)
+
+    target = lambda p: p[3] if p[3] is not None else p[2]   # what holds the text
+    chosen = {}   # id(target) -> (place, [(words, address)]), links in reading order
+    for page_no, words, url, box in links:
+        on_page = [p for p in places if p[0] == page_no]
+        ranked = sorted(on_page, key=lambda p: -overlap(box, p[1]))
+        place = next((p for p in ranked if overlap(box, p[1]) > 0.2 and _find_words(target(p).text, words)), None) \
+            or next((p for p in on_page if _find_words(target(p).text, words)), None)
+        if place is not None:
+            chosen.setdefault(id(target(place)), (place, []))[1].append((words, url))
+    for place, wanted in chosen.values():
+        holder = target(place)
+        spans = _link_spans(holder.text, wanted, [])
+        if spans:
+            holder.text = marks.wrap(holder.text, spans)
+            if place[3] is None:
+                place[2].hyperlink = None   # Docling's guess for the whole paragraph, now precise
+
+
+def restore_cell_links(doc, cell_links: dict, marks: LinkMarks) -> None:
+    """cell_links: {cell text as compared: [[(words, address)], ...]} from the file,
+    one list per cell, in document order. Plain Docling cells with that text get them."""
+    for _table, cell in _plain_cells(doc):
+        queue_ = cell_links.get(_comparable(cell.text)[0])
+        if queue_:
+            spans = _link_spans(cell.text, queue_.pop(0), [])
+            if spans:
+                cell.text = marks.wrap(cell.text, spans)
+
+
+def _docx_cell_links(source) -> dict:
+    import docx
+    links, seen = {}, set()
+
+    def walk(tables):
+        for table in tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    if id(cell._tc) in seen:   # a merged cell repeats
+                        continue
+                    seen.add(id(cell._tc))
+                    found = [(h.text, h.address + (f"#{h.fragment}" if h.fragment else ""))
+                             for p in cell.paragraphs for h in p.hyperlinks if h.address and h.text.strip()]
+                    if found:
+                        links.setdefault(_comparable(cell.text)[0], []).append(found)
+                    walk(cell.tables)
+    walk(docx.Document(source).tables)
+    return links
+
+
+def _pptx_cell_links(source) -> dict:
+    from pptx import Presentation
+    links = {}
+
+    def shapes(group):
+        for shape in group:
+            if getattr(shape, "shape_type", None) == 6:   # a group: look inside
+                yield from shapes(shape.shapes)
+            else:
+                yield shape
+    for slide in Presentation(source).slides:
+        for shape in shapes(slide.shapes):
+            if not getattr(shape, "has_table", False):
+                continue
+            for row in shape.table.rows:
+                for cell in row.cells:
+                    found = []
+                    for paragraph in cell.text_frame.paragraphs:
+                        for run in paragraph.runs:
+                            url = run.hyperlink.address if run.hyperlink else None
+                            if found and found[-1][1] == url:
+                                found[-1] = (found[-1][0] + run.text, url)
+                            elif url:
+                                found.append((run.text, url))
+                    found = [(w, u) for w, u in found if w.strip()]
+                    if found:
+                        links.setdefault(_comparable(cell.text)[0], []).append(found)
+    return links
+
+
+def restore_xlsx_links(doc, source, marks: LinkMarks) -> None:
+    """Excel: Docling numbers sheets as pages and places a table by cell, so each
+    hyperlinked cell is found by sheet and position; its whole text becomes the link."""
+    import posixpath
+    import zipfile
+    from xml.etree import ElementTree
+    from docling_core.types.doc import CoordOrigin
+    main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    pkg = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+    def targets(z, part):
+        name = posixpath.join(posixpath.dirname(part), "_rels", posixpath.basename(part) + ".rels")
+        if name not in z.namelist():
+            return {}
+        return {r.get("Id"): (r.get("Target"), r.get("TargetMode"))
+                for r in ElementTree.fromstring(z.read(name)).iter(pkg + "Relationship")}
+
+    def cells(ref):
+        from openpyxl.utils.cell import range_boundaries
+        c0, r0, c1, r1 = range_boundaries(ref)
+        return [(r - 1, c - 1) for r in range(r0, min(r1, r0 + 1000) + 1) for c in range(c0, min(c1, c0 + 100) + 1)]
+
+    links = {}   # (page number, row, column) -> address
+    with zipfile.ZipFile(source) as z:
+        book = "xl/workbook.xml"
+        sheets = targets(z, book)
+        for page_no, sheet in enumerate(ElementTree.fromstring(z.read(book)).iter(main + "sheet"), 1):
+            part = sheets.get(sheet.get(rel + "id"), ("", None))[0]
+            part = part.lstrip("/") if part.startswith("/") else posixpath.normpath(posixpath.join("xl", part))
+            if part not in z.namelist():
+                continue
+            rels = targets(z, part)
+            for _event, el in ElementTree.iterparse(z.open(part)):
+                if el.tag == main + "hyperlink" and el.get("ref"):
+                    target, mode = rels.get(el.get(rel + "id"), (None, None))
+                    if target and mode == "External":
+                        for r, c in cells(el.get("ref")):
+                            links[(page_no, r, c)] = target
+                elif el.tag == main + "row":
+                    el.clear()   # keep memory flat on big sheets
+    if not links:
+        return
+    for table, cell in _plain_cells(doc):
+        if not table.prov or table.prov[0].bbox.coord_origin != CoordOrigin.TOPLEFT:
+            continue
+        prov = table.prov[0]
+        url = links.get((prov.page_no, int(prov.bbox.t) + cell.start_row_offset_idx,
+                         int(prov.bbox.l) + cell.start_col_offset_idx))
+        if url:
+            cell.text = marks.wrap(cell.text, [(0, len(cell.text), url)])
+
+
+def restore_links(doc, source, name: str) -> LinkMarks:
+    """Put back the links Docling dropped from a PDF, Word, PowerPoint or Excel file.
+    source is a path or the file's bytes; name tells its kind. Never fails a
+    conversion: a link that cannot be placed is left out, as before."""
+    from io import BytesIO
+    marks = LinkMarks()
+    kind = os.path.splitext(name.lower())[1]
+    data = source if isinstance(source, str) else BytesIO(source)
+    if not isinstance(source, str) and kind not in (".pdf", ".docx", ".pptx", ".xlsx", ".xlsm"):
+        # A download named by its address ("/download?id=3"): tell the kind by content.
+        if source[:5] == b"%PDF-":
+            kind = ".pdf"
+        elif source[:2] == b"PK":
+            import zipfile
+            try:
+                names = zipfile.ZipFile(BytesIO(source)).namelist()
+            except zipfile.BadZipFile:
+                names = []
+            kind = next((k for folder, k in (("word/", ".docx"), ("ppt/", ".pptx"), ("xl/", ".xlsx"))
+                         if any(n.startswith(folder) for n in names)), kind)
+    try:
+        if kind == ".pdf":
+            restore_pdf_links(doc, source, marks)
+        elif kind == ".docx":
+            restore_cell_links(doc, _docx_cell_links(data), marks)
+        elif kind == ".pptx":
+            restore_cell_links(doc, _pptx_cell_links(data), marks)
+        elif kind in (".xlsx", ".xlsm"):
+            restore_xlsx_links(doc, data, marks)
+    except Exception as e:
+        print(f"Restoring links failed: {type(e).__name__}: {e}", file=sys.stderr)
+    return marks
+
+
 def main_content_html(data: bytes, base_url: str = "") -> tuple:
     """Reader mode for a downloaded web page: keep its main content (the <main> or
     <article> element when it holds most of the text) and drop menus, sidebars,
@@ -371,7 +727,8 @@ class Engine(QObject):
         """Download a link with Docling's safe fetcher (it checks redirects and
         refuses private addresses). A web page is reduced to its main content,
         reader-mode style; anything else (a linked PDF, say) passes through.
-        Returns (stream, images): the page's images as (description, address)."""
+        Returns (stream, images, data): the page's images as (description, address),
+        and the downloaded bytes of a document that is not a web page."""
         from io import BytesIO
         from docling_core.types.io import DocumentStream
         from docling_core.utils.file import resolve_source_to_stream
@@ -382,9 +739,9 @@ class Engine(QObject):
         is_html = stream.name.lower().endswith((".html", ".htm")) or head.startswith(b"<!doctype html") \
             or b"<html" in head
         if not is_html:
-            return DocumentStream(name=stream.name, stream=BytesIO(data)), []
+            return DocumentStream(name=stream.name, stream=BytesIO(data)), [], data
         page, images = main_content_html(data, url)
-        return DocumentStream(name="page.html", stream=BytesIO(page)), images
+        return DocumentStream(name="page.html", stream=BytesIO(page)), images, None
 
     def _warm_up(self, pdf_format):
         try:
@@ -415,14 +772,17 @@ class Engine(QObject):
             t = time.perf_counter()
             files = []
             if is_web_url(source):
-                stream, links = self._fetch(source)
-                result = self._converter.convert(stream)
-                markdown = place_images(result.document.export_to_markdown(image_placeholder=IMAGE_SLOT), links)
+                stream, links, data = self._fetch(source)
+                name = stream.name
+                doc = self._converter.convert(stream).document
+                marks = restore_links(doc, data, name) if data is not None else LinkMarks()
+                markdown = place_images(marks.apply(doc.export_to_markdown(image_placeholder=IMAGE_SLOT)), links)
             else:
                 pdf = source.lower().endswith(".pdf")
                 converter = self._pdf_converter_with_images() if include_images and pdf else self._converter
                 doc = converter.convert(source).document
-                raw = doc.export_to_markdown(image_placeholder=IMAGE_SLOT)
+                marks = restore_links(doc, source, source)
+                raw = marks.apply(doc.export_to_markdown(image_placeholder=IMAGE_SLOT))
                 markdown, files = attach_file_images(raw, doc) if include_images else (place_images(raw, []), [])
             mark(f"converted {source_name(source)} in {time.perf_counter() - t:.2f}s")
             self.converted.emit(job_id, markdown, files)

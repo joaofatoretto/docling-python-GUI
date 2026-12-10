@@ -8,11 +8,26 @@ Startup design (why it opens fast):
   * One DocumentConverter lives for the whole session, and its PDF models are loaded
     in the background right after start, so the first PDF does not pay for them.
 
+Threading (why the engine is a plain Python thread):
+  * Docling runs in a threading.Thread fed by a queue.Queue, never inside Qt's event
+    dispatch. On Windows with PySide6 6.9, building torch models from a Qt timer or
+    queued slot in a worker thread corrupted the heap and crashed the app a few
+    seconds after start (Windows access violation / 0xc0000374).
+  * Results come back to the window through Qt signals with queued connections.
+
 Set DOCUMARK_TIMING=1 to print startup and conversion timings to the console.
 """
 import os
+import queue
 import sys
+import threading
 import time
+
+# pythonw.exe (no console) sets sys.stdout/sys.stderr to None, and progress bars in
+# Docling's dependencies (tqdm) then fail on write. Send output nowhere instead.
+for _name in ("stdout", "stderr"):
+    if getattr(sys, _name) is None:
+        setattr(sys, _name, open(os.devnull, "w", encoding="utf-8"))
 
 _T0 = time.perf_counter()
 TIMING = bool(os.environ.get("DOCUMARK_TIMING"))
@@ -29,7 +44,7 @@ if sys.platform == "win32":
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFont
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
@@ -47,23 +62,35 @@ SAVE_FILTERS = "Markdown Files (*.md);;Text Files (*.txt);;All Files (*)"
 
 
 # ==============================================================
-# Conversion engine: lives in its own thread for the whole session
+# Conversion engine: one background thread for the whole session
 # ==============================================================
 class Engine(QObject):
-    """Owns the Docling converter. All slots run in the engine thread, one at a time,
-    so jobs submitted before loading finishes simply wait in the thread's queue."""
+    """Owns the Docling converter. Jobs run one at a time in the engine thread, so a
+    job submitted before loading finishes simply waits in the queue."""
 
     ready = Signal()                       # converter usable (DOCX/PPTX/HTML right away)
     load_failed = Signal(str, str)         # error type, message
     converted = Signal(int, str)           # job id, markdown
     failed = Signal(int, str, str)         # job id, error type, message
 
+    _STOP = None
+
     def __init__(self):
         super().__init__()
         self._converter = None
+        self._jobs = queue.Queue()
+        self._thread = threading.Thread(target=self._run, name="docling-engine", daemon=True)
 
-    @Slot()
-    def load(self):
+    def start(self):
+        self._thread.start()
+
+    def submit(self, job_id: int, path: str):
+        self._jobs.put((job_id, path))
+
+    def stop(self):
+        self._jobs.put(self._STOP)
+
+    def _run(self):
         try:
             from docling.datamodel.base_models import InputFormat
             from docling.document_converter import DocumentConverter
@@ -73,25 +100,26 @@ class Engine(QObject):
             self.load_failed.emit(type(e).__name__, str(e))
             return
         self.ready.emit()
-        # Queue the warm-up behind any file the user already picked while Docling
-        # was loading, so that file is converted first.
-        QTimer.singleShot(0, lambda: self._warm_up(InputFormat.PDF))
+        # A file the user picked while Docling was loading is converted first;
+        # otherwise load the PDF models now rather than on the first PDF.
+        if self._jobs.empty():
+            self._warm_up(InputFormat.PDF)
+        while True:
+            job = self._jobs.get()
+            if job is self._STOP:
+                return
+            self._convert(*job)
 
     def _warm_up(self, pdf_format):
         try:
-            # Load layout/table/OCR models now rather than on the first PDF.
-            # On the very first launch this also downloads them (one time only).
+            # On the very first launch this also downloads the models (one time only).
             self._converter.initialize_pipeline(pdf_format)
             mark("PDF models loaded")
         except Exception as e:
             # Not fatal: the next PDF conversion retries and reports a real error.
             print(f"PDF model warm-up failed: {type(e).__name__}: {e}", file=sys.stderr)
 
-    @Slot(int, str)
-    def convert(self, job_id: int, path: str):
-        if self._converter is None:
-            self.failed.emit(job_id, "NotReady", "Docling failed to load.")
-            return
+    def _convert(self, job_id: int, path: str):
         try:
             t = time.perf_counter()
             doc = self._converter.convert(path).document
@@ -106,8 +134,6 @@ class Engine(QObject):
 # Main window
 # ==============================================================
 class MarkdownConverterApp(QMainWindow):
-    submit = Signal(int, str)   # -> Engine.convert
-
     READY_TEXT = "Ready. Select a file or drag it here."
 
     def __init__(self):
@@ -220,18 +246,14 @@ class MarkdownConverterApp(QMainWindow):
 
     # ---------------- Engine lifecycle ----------------
     def _start_engine(self):
-        self.engine_thread = QThread(self)
         self.engine = Engine()
-        self.engine.moveToThread(self.engine_thread)
-        q = Qt.ConnectionType.QueuedConnection
+        q = Qt.ConnectionType.QueuedConnection   # signals are emitted from the engine thread
         self.engine.ready.connect(self._on_engine_ready, q)
         self.engine.load_failed.connect(self._on_engine_failed, q)
         self.engine.converted.connect(self._on_converted, q)
         self.engine.failed.connect(self._on_failed, q)
-        self.submit.connect(self.engine.convert, q)
-        self.engine_thread.started.connect(self.engine.load)
         # Let the window paint before the import starts competing for the GIL.
-        QTimer.singleShot(50, self.engine_thread.start)
+        QTimer.singleShot(50, self.engine.start)
 
     @Slot()
     def _on_engine_ready(self):
@@ -257,7 +279,7 @@ class MarkdownConverterApp(QMainWindow):
     def closeEvent(self, event):
         if self.progress:
             self.progress.close()
-        self.engine_thread.quit()
+        self.engine.stop()
         event.accept()
 
     # ---------------- Opening files ----------------
@@ -339,7 +361,7 @@ class MarkdownConverterApp(QMainWindow):
         self.progress.canceled.connect(self._cancel)
         self.progress.show()
 
-        self.submit.emit(self.job_id, path)
+        self.engine.submit(self.job_id, path)
 
     def _set_progress_text(self, text: str):
         if self.progress and not self.cancelled:

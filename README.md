@@ -12,9 +12,9 @@ A desktop app that turns documents (PDF, Word, PowerPoint, HTML) and web pages i
 
 ## 📸 Screenshots
 
-![The start screen: an aurora glows along the top of a dark window, above "Drop a document", a "Choose a file" button and a field to paste a link](app_screenshot_start.png)
+![The start screen: an aurora glows along the top of a dark window, above "Drop a document", a "Choose a file" button and a field to paste a link](screenshot_start.png)
 
-![A converted report shown as Markdown, with the file name, word count and actions in the top bar](app_screenshot.png)
+![A converted report shown as Markdown, with the file name, word count and actions in the top bar](screenshot_result.png)
 
 ---
 

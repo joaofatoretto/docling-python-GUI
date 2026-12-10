@@ -3,9 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-5CF2B0?style=flat-square&labelColor=141A2C" alt="Python 3.10+"></a>
-  <a href="https://doc.qt.io/qtforpython/"><img src="https://img.shields.io/badge/GUI-PySide6-3DD6E0?style=flat-square&labelColor=141A2C" alt="GUI: PySide6"></a>
-  <a href="https://github.com/docling-project/docling"><img src="https://img.shields.io/badge/converter-Docling-9D7BFF?style=flat-square&labelColor=141A2C" alt="Converter: Docling"></a>
+  <a href="https://github.com/joaofatoretto/docling-python-GUI/stargazers"><img src="https://img.shields.io/github/stars/joaofatoretto/docling-python-GUI?style=flat-square&logo=github&logoColor=E8ECF7&label=Star&labelColor=141A2C&color=5CF2B0" alt="Star DocuMark on GitHub"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-3DD6E0?style=flat-square&labelColor=141A2C" alt="Python 3.10+"></a>
+  <a href="https://doc.qt.io/qtforpython/"><img src="https://img.shields.io/badge/GUI-PySide6-9D7BFF?style=flat-square&labelColor=141A2C" alt="GUI: PySide6"></a>
+  <a href="https://github.com/docling-project/docling"><img src="https://img.shields.io/badge/converter-Docling-8D96B2?style=flat-square&labelColor=141A2C" alt="Converter: Docling"></a>
 </p>
 
 <p align="center">
@@ -238,3 +239,8 @@ set DOCUMARK_TIMING=1 && python docling_gui.py   # Windows (cmd)
 This project is currently unlicensed. The bundled fonts keep their own license (`fonts/LICENSE.md`).
 
 ---
+
+<p align="center">
+  If DocuMark saves you time, a ⭐ helps other people find it.<br><br>
+  <a href="https://github.com/joaofatoretto/docling-python-GUI/stargazers"><img src="https://img.shields.io/github/stars/joaofatoretto/docling-python-GUI?style=flat-square&logo=github&logoColor=E8ECF7&label=Star&labelColor=141A2C&color=5CF2B0" alt="Star DocuMark on GitHub"></a>
+</p>

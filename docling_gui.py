@@ -44,7 +44,7 @@ if sys.platform == "win32":
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS", "1")
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFont
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
@@ -59,6 +59,8 @@ OPEN_FILTERS = (
     "HTML Files (*.html *.htm);;All Files (*)"
 )
 SAVE_FILTERS = "Markdown Files (*.md);;Text Files (*.txt);;All Files (*)"
+LAST_SAVE_DIR_KEY = "last_save_dir"   # remembered between launches (QSettings)
+LAST_OPEN_DIR_KEY = "last_open_dir"
 
 
 # ==============================================================
@@ -318,11 +320,18 @@ class MarkdownConverterApp(QMainWindow):
         event.acceptProposedAction()
         self.process_file(path)
 
+    def _open_dir(self) -> str:
+        """Folder the open dialog starts in: the folder of the last file opened
+        (picked or dropped), else the home folder."""
+        last = QSettings().value(LAST_OPEN_DIR_KEY, "")
+        return last if last and os.path.isdir(last) else os.path.expanduser("~")
+
     @Slot()
     def open_file_dialog(self):
         if self.job_id:
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Select Document or HTML File", "", OPEN_FILTERS)
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select Document or HTML File", self._open_dir(), OPEN_FILTERS)
         if path:
             self.process_file(path)
 
@@ -344,6 +353,7 @@ class MarkdownConverterApp(QMainWindow):
         self.job_id += 1
         self.cancelled = False
         self.last_processed_file = path
+        QSettings().setValue(LAST_OPEN_DIR_KEY, os.path.dirname(os.path.abspath(path)))
         name = os.path.basename(path)
         self.output.clear()
         self._set_busy(True)
@@ -437,13 +447,24 @@ class MarkdownConverterApp(QMainWindow):
             QApplication.clipboard().setText(text)
             self.set_status("📋 Markdown copied to clipboard!", kind="ok", temporary=True)
 
+    def _save_dir(self) -> str:
+        """Folder the save dialog opens in: the last folder saved to, else the folder
+        of the converted document, else the home folder."""
+        last = QSettings().value(LAST_SAVE_DIR_KEY, "")
+        if last and os.path.isdir(last):
+            return last
+        if self.last_processed_file:
+            return os.path.dirname(self.last_processed_file)
+        return os.path.expanduser("~")
+
     @Slot()
     def save_markdown(self):
         text = self.output.toPlainText()
         if not text:
             return
         stem = os.path.splitext(os.path.basename(self.last_processed_file or "output"))[0]
-        path, chosen = QFileDialog.getSaveFileName(self, "Save Markdown As", f"{stem}.md", SAVE_FILTERS)
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Save Markdown As", os.path.join(self._save_dir(), f"{stem}.md"), SAVE_FILTERS)
         if not path:
             return
         lower = path.lower()
@@ -456,6 +477,7 @@ class MarkdownConverterApp(QMainWindow):
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
+            QSettings().setValue(LAST_SAVE_DIR_KEY, os.path.dirname(path))
             self.set_status(f"💾 Saved to '{os.path.basename(path)}'", kind="ok", temporary=True)
         except OSError as e:
             self.set_status("❌ File save failed.", kind="error", temporary=True)
@@ -464,6 +486,8 @@ class MarkdownConverterApp(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    app.setOrganizationName("DocuMark")             # QSettings location
+    app.setApplicationName("DocuMark Transformer")
     try:
         import qdarkstyle
         app.setStyleSheet(qdarkstyle.load_stylesheet(qt_api="pyside6"))

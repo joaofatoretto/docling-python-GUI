@@ -22,6 +22,7 @@ A simple and stylish desktop GUI application built with Python and PySide6 to co
 * 🖱️ **Easy Input:** Open files using the standard file dialog or simply drag and drop them onto the application window.
 * M↓ **Markdown Output:** View the converted Markdown content directly within the application's text area.
 * 📋 **Copy to Clipboard:** Easily copy the generated Markdown with a single button click.
+* 📁 **Remembers Folders:** The open and save dialogs start in the folders you last used, even after a restart.
 * 🎨 **Dark Theme:** Features a pleasant dark user interface powered by QDarkStyle.
 * ⚡ **Fast Startup:** The window opens and accepts files instantly; Docling loads in the background (see [Performance](#-performance)).
 * ⏳ **Status Updates:** Provides feedback on the conversion process (Ready, Converting, Success, Error).
